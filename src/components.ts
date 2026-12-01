@@ -1,6 +1,6 @@
 import { existsSync, readFileSync, realpathSync } from "fs";
 import { basename, dirname, extname, join, relative, resolve, sep } from "path";
-import type TS from "typescript";
+import TS from "@typescript/typescript6";
 import { storyOutputPath } from "./snapshot/capture.ts";
 import type { ResolvedConfig, StoryEntry } from "./types.ts";
 
@@ -75,28 +75,13 @@ export interface CatalogueResult {
   warnings: string[];
 }
 
-type Ts = typeof TS;
-
 /**
- * TypeScript is an optional peer: only this command needs it, and every
- * project with `.tsx` stories already has it installed. Resolve it from the
- * project first so the parser matches the one the project compiles with.
+ * The parser is TypeScript 6's, shipped with storybun rather than taken from
+ * the project: TypeScript 7, the native compiler, no longer has a JavaScript
+ * API, so a project on 7 has no parser to lend. TypeScript 6.0 reads the same
+ * language as 7.0.
  */
-async function loadTypeScript(cwd: string): Promise<Ts> {
-  let mod: { default?: Ts } & Ts;
-  try {
-    mod = await import(Bun.resolveSync("typescript", cwd));
-  } catch {
-    try {
-      mod = await import("typescript");
-    } catch {
-      throw new Error(
-        "`storybun components` reads stories with the TypeScript parser. Install it: bun add -d typescript",
-      );
-    }
-  }
-  return mod.default ?? mod;
-}
+type Ts = typeof TS;
 
 interface Declaration {
   file: string;
@@ -121,7 +106,7 @@ export class Catalogue {
   ) {}
 
   static async create(cwd: string): Promise<Catalogue> {
-    return new Catalogue(await loadTypeScript(cwd), cwd);
+    return new Catalogue(TS, cwd);
   }
 
   parse(file: string): TS.SourceFile | null {

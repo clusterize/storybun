@@ -10,20 +10,17 @@
     "./ui/styles.css": "./src/ui/styles.css"
   },
   "dependencies": {
+    "@typescript/typescript6": "^6.0.2",
     "pixelmatch": "^6.0.0",
     "pngjs": "^7.0.0"
   },
   "peerDependencies": {
     "playwright": "^1.45.0",
     "react": "^18 || ^19",
-    "react-dom": "^18 || ^19",
-    "typescript": ">=5"
+    "react-dom": "^18 || ^19"
   },
   "peerDependenciesMeta": {
     "playwright": {
-      "optional": true
-    },
-    "typescript": {
       "optional": true
     }
   },

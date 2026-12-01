@@ -149,8 +149,9 @@ A component without a doc comment shows `(no description)`, and
 them on stderr.
 
 Nothing is configured and nothing runs: the catalogue is read from source with
-the TypeScript parser (an optional peer dependency every `.tsx` project already
-has), in a few seconds for a few hundred story files.
+the TypeScript parser, in a few seconds for a few hundred story files. The
+parser is TypeScript 6's, which storybun ships, so the command works whatever
+TypeScript the project compiles with, the native TypeScript 7 included.
 
 **Which component a story file shows.** A story file is credited with the
 components it imports from the module it is named after (`badge.stories.tsx`

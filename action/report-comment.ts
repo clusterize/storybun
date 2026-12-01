@@ -106,7 +106,8 @@ export function buildComment(report: SnapshotReport, options: CommentOptions = {
 
 /** The job summary shown on the workflow run page. */
 export function buildStepSummary(report: SnapshotReport, reportUrl?: string): string {
-  const lines = [`## Visual snapshots: ${headline(report)}`, "", summaryTable(report), ""];
+  const scope = report.shard ? `, shard ${report.shard.index} of ${report.shard.total}` : "";
+  const lines = [`## Visual snapshots${scope}: ${headline(report)}`, "", summaryTable(report), ""];
   if (reportUrl) lines.push(`[Open the report](${reportUrl})`, "");
   return lines.join("\n");
 }

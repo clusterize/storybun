@@ -43,6 +43,8 @@ Open [http://localhost:5175](http://localhost:5175).
 ```
 storybun                       Start the dev server
 storybun snapshot [options]    Capture the changed stories and compare against their baselines
+storybun snapshot merge <report.json>...
+                               Combine the reports of a run split with --shard
 storybun list [options]        Print every story key
 storybun shot <story> [opts]   Write a PNG of one story, leaving baselines untouched
 storybun components [query]    Index of the components stories demonstrate, or search them
@@ -560,6 +562,10 @@ How each outcome appears:
 Results are sorted by story key, then mode, then viewport. `summary.exitCode`
 is the exit code of the run, so a consumer never has to recompute it.
 
+The report of one shard of a split run (see
+[Splitting a run over several machines](#splitting-a-run-over-several-machines))
+also has `"shard": { "index": 2, "total": 4, "plan": "…" }`.
+
 `report.html` is one self-contained page: inline CSS and script, no external
 requests, readable in light and dark. It has one section per status --
 changed, new, capture failed, removed -- linked from the top bar as plain
@@ -699,7 +705,104 @@ working directory, the storybun command, extra arguments such as
 `--codeowners`, the snapshot directory (it must match `snapshot.outDir`), and
 whether to install Chromium; see `action.yml` for the full list.
 
-### Single Snapshots
+#### Sharded
+
+The action runs one shard per job with `shard`, and merges in one more job with
+`merge: true`. Each shard job publishes its own images under the same prefix
+and hands its `report.json` to the merge job as a small artifact; the merge job
+publishes `report.html`, keeps the comment up to date, sets the same outputs as
+an unsharded run and fails on changes. The shard jobs never fail on changes.
+
+```yaml
+jobs:
+  snapshots:
+    strategy:
+      fail-fast: false
+      matrix:
+        shard: [1, 2, 3, 4]
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: oven-sh/setup-bun@v2
+      - run: bun install --frozen-lockfile
+      - uses: actions/cache/restore@v4
+        with:
+          path: __snapshots__
+          key: snapshots-main-${{ github.sha }}
+          restore-keys: snapshots-main-
+      - uses: clusterize/storybun@v1
+        with:
+          shard: ${{ matrix.shard }}/4
+          s3-bucket: gh-issue-assets
+          s3-endpoint: https://${{ secrets.CF_ACCOUNT_ID }}.r2.cloudflarestorage.com
+          aws-access-key-id: ${{ secrets.R2_ACCESS_KEY_ID }}
+          aws-secret-access-key: ${{ secrets.R2_SECRET_ACCESS_KEY }}
+
+  snapshots-report:
+    needs: snapshots
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      pull-requests: write
+    steps:
+      - uses: actions/checkout@v4
+      - uses: oven-sh/setup-bun@v2
+      - run: bun install --frozen-lockfile
+      - uses: clusterize/storybun@v1
+        id: snapshots
+        with:
+          merge: true
+          s3-bucket: gh-issue-assets
+          s3-endpoint: https://${{ secrets.CF_ACCOUNT_ID }}.r2.cloudflarestorage.com
+          public-base-url: https://assets.example.com
+          aws-access-key-id: ${{ secrets.R2_ACCESS_KEY_ID }}
+          aws-secret-access-key: ${{ secrets.R2_SECRET_ACCESS_KEY }}
+```
+
+The merge job needs the checkout and `bun install` for the storybun command and
+`storybun.config.ts` (`outDir`, a custom report template), but no baselines and
+no browser. A shard job uploads its images whenever a bucket is set, since only
+the merge job knows whether the report gets published; under the default
+`publish-images: review` a shard with nothing to look at has no images to
+upload. If a newer baseline cache is saved while the shard jobs start, they
+can restore different baselines; when that changes which captures they select,
+the merge fails, and re-running all jobs fixes it. `shard-artifact` names the report artifacts, for a workflow
+that splits more than one snapshot run.
+
+### Splitting a run over several machines
+
+A run that captures thousands of stories is bound by CPU. `--shard <i>/<n>`
+splits it over `n` machines:
+
+```bash
+storybun snapshot --json --shard 1/4     # on machine 1
+storybun snapshot --json --shard 2/4     # on machine 2, and so on
+storybun snapshot merge shard-1/report.json shard-2/report.json shard-3/report.json shard-4/report.json
+```
+
+Every shard scans, builds, fingerprints and selects exactly as an unsharded
+run does, from the same commit and the same baselines, and then captures only
+its share of the selected captures. The share is worked out from the captures'
+names alone, so the shards agree on it without talking to each other: every
+capture lands in exactly one shard, shard sizes differ by at most one page's
+captures (modes that share a page under `switchModesInPage` stay together),
+and neighbouring stories go to different shards. A shard writes its images
+into its own `outDir` and a `report.json` of its captures. The first shard also
+reports what belongs to the run as a whole: the count of captures left out as
+unchanged and the baselines no story produces anymore.
+
+`storybun snapshot merge` combines the shards' reports into the `report.json`
+and `report.html` of the whole run (into `outDir` unless `--json <path>` or
+`--html <path>` say otherwise), equal to what the unsharded run would have
+written apart from `generatedAt`, and exits with that run's exit code. It needs
+neither a browser nor the images. It refuses an incomplete or mixed set:
+a shard missing or there twice, reports of another split, and shards that
+selected different captures, which happens when they did not start from the
+same baselines.
+
+`--shard` does not combine with `--update`: each shard would hold only its
+share of the new baselines.
+
 
 `storybun snapshot` is a regression check: it owns `outDir` and rewrites what it
 finds there. When you just want a picture of one component -- to eyeball a change,

@@ -99,6 +99,21 @@ export interface ReportConfig {
  */
 export type ReportImages = "all" | "review";
 
+/**
+ * The shard of a split run a report covers (`storybun snapshot --shard`).
+ * Its `results` are the captures that shard took; the first shard also
+ * carries what belongs to the run as a whole: the `unchanged` count and the
+ * removed baselines. `snapshot merge` combines the reports of all shards
+ * into the report of the whole run, which has no `shard`.
+ */
+export interface ReportShard {
+  /** 1-based. */
+  index: number;
+  total: number;
+  /** Hash of the captures the run selected; equal in every shard of one run. */
+  plan: string;
+}
+
 export interface SnapshotReport {
   version: typeof REPORT_VERSION;
   generatedAt: string;
@@ -108,6 +123,8 @@ export interface SnapshotReport {
   commit: string | null;
   /** Absent in reports written before the field existed; read that as `all`. */
   images?: ReportImages;
+  /** Set only on the report of one shard of a split run. */
+  shard?: ReportShard;
   summary: ReportSummary;
   config: ReportConfig;
   results: ReportEntry[];
@@ -136,6 +153,8 @@ export interface BuildReportInput {
   commit?: string | null;
   /** `--report-images`; default `all`. */
   images?: ReportImages;
+  /** `--shard`: the shard this run is. */
+  shard?: ReportShard;
   now?: Date;
 }
 
@@ -158,7 +177,7 @@ function sameDimensions(a: ReportDimensions | null, b: ReportDimensions | null):
   return a !== null && b !== null && a.width === b.width && a.height === b.height;
 }
 
-function compareEntries(a: ReportEntry, b: ReportEntry): number {
+export function compareEntries(a: ReportEntry, b: ReportEntry): number {
   if (a.storyKey !== b.storyKey) return a.storyKey < b.storyKey ? -1 : 1;
   const am = a.mode ?? "";
   const bm = b.mode ?? "";
@@ -199,6 +218,30 @@ export async function findRemovedBaselines(
     )
     .sort()
     .map((name) => join(outDir, name));
+}
+
+/** Counts the entries by status. */
+export function summarize(entries: ReportEntry[], unchanged: number, exitCode: number): ReportSummary {
+  const summary: ReportSummary = {
+    total: entries.length,
+    passed: 0,
+    changed: 0,
+    new: 0,
+    removed: 0,
+    captureFailed: 0,
+    updated: 0,
+    unchanged,
+    exitCode,
+  };
+  for (const e of entries) {
+    if (e.status === "pass") summary.passed++;
+    else if (e.status === "changed") summary.changed++;
+    else if (e.status === "new") summary.new++;
+    else if (e.status === "removed") summary.removed++;
+    else if (e.status === "capture-failed") summary.captureFailed++;
+    else if (e.status === "updated") summary.updated++;
+  }
+  return summary;
 }
 
 export async function buildReport(input: BuildReportInput): Promise<SnapshotReport> {
@@ -308,33 +351,14 @@ export async function buildReport(input: BuildReportInput): Promise<SnapshotRepo
 
   entries.sort(compareEntries);
 
-  const summary: ReportSummary = {
-    total: entries.length,
-    passed: 0,
-    changed: 0,
-    new: 0,
-    removed: 0,
-    captureFailed: 0,
-    updated: 0,
-    unchanged: input.unchanged ?? 0,
-    exitCode: input.exitCode,
-  };
-  for (const e of entries) {
-    if (e.status === "pass") summary.passed++;
-    else if (e.status === "changed") summary.changed++;
-    else if (e.status === "new") summary.new++;
-    else if (e.status === "removed") summary.removed++;
-    else if (e.status === "capture-failed") summary.captureFailed++;
-    else if (e.status === "updated") summary.updated++;
-  }
-
   return {
     version: REPORT_VERSION,
     generatedAt: (input.now ?? new Date()).toISOString(),
     outDir: input.outDirName,
     commit: input.commit ?? null,
     images: input.images ?? "all",
-    summary,
+    ...(input.shard ? { shard: input.shard } : {}),
+    summary: summarize(entries, input.unchanged ?? 0, input.exitCode),
     config: {
       threshold: config.threshold,
       maxDiffPixels: config.maxDiffPixels,

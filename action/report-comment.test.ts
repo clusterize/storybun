@@ -117,6 +117,11 @@ describe("headline / needsReview / step summary", () => {
     expect(text).toContain("| 0 | 1 | 0 | 0 | 0 |");
     expect(text).toContain("[Open the report](https://x/report.html)");
   });
+
+  test("a shard's summary says which shard it covers", () => {
+    const shard = { ...report([entry("A--B", "changed")]), shard: { index: 2, total: 4, plan: "p" } };
+    expect(buildStepSummary(shard)).toContain("## Visual snapshots, shard 2 of 4: 1 changed");
+  });
 });
 
 describe("sticky comment upsert", () => {

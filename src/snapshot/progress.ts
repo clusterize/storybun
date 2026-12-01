@@ -17,9 +17,10 @@ export interface CaptureProgress {
 export interface CaptureHooks {
   /**
    * Called once with the number of captures the run will attempt and the
-   * number it leaves out because `CaptureOptions.select` turned them down.
+   * number it leaves out because `CaptureOptions.select` turned them down,
+   * and, in a sharded run, the number left to the other shards.
    */
-  onStart?: (total: number, skipped: number) => unknown;
+  onStart?: (total: number, skipped: number, elsewhere: number) => unknown;
   /**
    * Called inside the worker with each finished capture, pixels included,
    * before the next story on that worker starts. This is where the capture
@@ -76,13 +77,22 @@ export function formatPlan(
   total: number,
   concurrency: number,
   skipped = 0,
+  shard?: { index: number; total: number; elsewhere: number },
 ): string {
   const axes = [`${exports} ${exports === 1 ? "story" : "stories"} in ${stories} ${stories === 1 ? "file" : "files"}`];
   if (viewports > 1) axes.push(`${viewports} viewports`);
   if (modes > 0) axes.push(`${modes} ${modes === 1 ? "mode" : "modes"}`);
   const count = (n: number) => `${n} ${n === 1 ? "snapshot" : "snapshots"}`;
+  const unchanged = skipped > 0 ? `; ${skipped} unchanged since ${skipped === 1 ? "its" : "their"} baseline` : "";
+  if (shard) {
+    const due = total + shard.elsewhere;
+    return (
+      `Shard ${shard.index}/${shard.total}: capturing ${total} of the ${count(due)} due ` +
+      `(${axes.join(" × ")}) with concurrency ${concurrency}${unchanged}`
+    );
+  }
   if (skipped > 0) {
-    return `Capturing ${total} of ${count(total + skipped)} (${axes.join(" × ")}) with concurrency ${concurrency}; ${skipped} unchanged since ${skipped === 1 ? "its" : "their"} baseline`;
+    return `Capturing ${total} of ${count(total + skipped)} (${axes.join(" × ")}) with concurrency ${concurrency}${unchanged}`;
   }
   return `Capturing ${count(total)} (${axes.join(" × ")}) with concurrency ${concurrency}`;
 }

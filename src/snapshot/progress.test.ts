@@ -71,4 +71,10 @@ describe("formatPlan", () => {
       "Capturing 1 of 2 snapshots (2 stories in 2 files) with concurrency 1; 1 unchanged since its baseline",
     );
   });
+
+  test("a shard says how much of the run is its share", () => {
+    expect(formatPlan(42, 309, 1, 2, 5, 4, 600, { index: 2, total: 4, elsewhere: 13 })).toBe(
+      "Shard 2/4: capturing 5 of the 18 snapshots due (309 stories in 42 files × 2 modes) with concurrency 4; 600 unchanged since their baseline",
+    );
+  });
 });

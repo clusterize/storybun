@@ -16,6 +16,7 @@ import { loadReportTemplate } from "./report-html.tsx";
 import { resolveReportPath, writeHtmlReport, writeJsonReport } from "./report-files.ts";
 import { formatDuration, formatPlan, formatProgress } from "./progress.ts";
 import { captureFingerprint, fingerprintStories, readManifest, writeManifest, type Manifest } from "./fingerprint.ts";
+import { planHash, type Shard } from "./shard.ts";
 
 interface SnapshotOptions {
   update: boolean;
@@ -31,6 +32,8 @@ interface SnapshotOptions {
   quiet?: boolean;
   /** `--report-images`: which entries' images the reports expect to be published. */
   reportImages?: ReportImages;
+  /** `--shard <index>/<total>`: capture only this shard's share of the selected captures. */
+  shard?: Shard;
 }
 
 /** Logs `<label> in <duration>` once the awaited work is done. */
@@ -46,6 +49,16 @@ export async function runSnapshots(
   options: SnapshotOptions,
 ): Promise<number> {
   const runStartedAt = performance.now();
+  // Each shard would hold only its share of the new baselines, and nothing
+  // brings them back together.
+  if (options.shard && options.update) {
+    console.error("--shard cannot be combined with --update: each shard would write only its share of the baselines.");
+    return 1;
+  }
+  // The parts of the report that belong to the run as a whole rather than to
+  // a capture (the unchanged count, the removed baselines) go with the first
+  // shard, so merging the shards counts them once.
+  const runWide = !options.shard || options.shard.index === 1;
   const playwright = await loadPlaywright();
   if (!playwright) return 2;
 
@@ -111,7 +124,7 @@ export async function runSnapshots(
         options.update ? "Captured and updated" : "Captured and compared",
         () =>
           captureAll(browser, stories, resolvedSnapshotConfig, serverUrl, options.filter, {
-            onStart: async (total, skipped) => {
+            onStart: async (total, skipped, elsewhere) => {
               // Before the first baseline can be rewritten, the captures
               // that are due lose their recorded fingerprint. A run that is
               // killed halfway then leaves no entry vouching for an image
@@ -130,6 +143,7 @@ export async function runSnapshots(
                   total,
                   Math.min(snapshotConfig.concurrency, total || 1),
                   skipped,
+                  options.shard ? { ...options.shard, elsewhere } : undefined,
                 ) + (options.filter ? ` (filter: ${options.filter})` : ""),
               );
             },
@@ -169,20 +183,22 @@ export async function runSnapshots(
               if (selected) due.add(name);
               return selected;
             },
+            shard: options.shard,
           }),
       );
-      const { captures, failures, skipped } = outcome;
+      const { captures, failures, skipped, elsewhere } = outcome;
 
-      if (captures.length === 0 && failures.length === 0 && skipped.length === 0) {
+      if (captures.length === 0 && failures.length === 0 && skipped.length === 0 && elsewhere.length === 0) {
         console.log("No stories matched the filter.");
         return 0;
       }
 
+      const unchanged = runWide ? skipped.length : 0;
       if (options.update) {
-        printUpdateReport(captures.length, skipped.length);
+        printUpdateReport(captures.length, unchanged);
         exitCode = 0;
       } else {
-        printReport(compared, skipped.length);
+        printReport(compared, unchanged);
         exitCode = getExitCode(compared);
       }
 
@@ -199,12 +215,13 @@ export async function runSnapshots(
       // one place a stale baseline can safely go: the run just rewrote every
       // baseline it could produce, and a story that failed to capture still
       // counts as present.
-      const removed = options.filter
-        ? []
-        : await findRemovedBaselines(
-            outDir,
-            [...captures, ...failures, ...skipped].map((c) => c.outputPath),
-          );
+      const removed =
+        options.filter || !runWide
+          ? []
+          : await findRemovedBaselines(outDir, [
+              ...[...captures, ...failures, ...skipped].map((c) => c.outputPath),
+              ...elsewhere,
+            ]);
       const prune = options.update && !options.filter && removed.length > 0;
 
       if (options.json !== undefined || options.html !== undefined) {
@@ -212,7 +229,7 @@ export async function runSnapshots(
           captures,
           compared: options.update ? null : compared,
           failures,
-          unchanged: skipped.length,
+          unchanged,
           removed,
           pruned: prune,
           config: resolvedSnapshotConfig,
@@ -220,6 +237,10 @@ export async function runSnapshots(
           exitCode,
           commit: process.env.GITHUB_SHA ?? null,
           images: options.reportImages,
+          shard: options.shard && {
+            ...options.shard,
+            plan: planHash([...captures, ...failures].map((c) => basename(c.outputPath)).concat(elsewhere.map((p) => basename(p)))),
+          },
         });
 
         if (options.json !== undefined) {

@@ -6,6 +6,7 @@ import { buildAll } from "./builder.ts";
 import { startServer, updateServer } from "./server.ts";
 import { watchFiles } from "./watcher.ts";
 import { flagValue, parseOptionalPathFlag } from "./cli-args.ts";
+import { parseShard, type Shard } from "./snapshot/shard.ts";
 
 const cwd = process.cwd();
 
@@ -74,6 +75,7 @@ function parseReportImages(value: string | undefined): "all" | "review" | undefi
 }
 
 async function snapshot(args: string[]) {
+  if (args[0] === "merge") return snapshotMerge(args.slice(1));
   const { runSnapshots } = await import("./snapshot/index.ts");
 
   const update = args.includes("--update") || args.includes("-u");
@@ -89,7 +91,30 @@ async function snapshot(args: string[]) {
     args.includes("--report-images") ? (flagValue(args, "--report-images") ?? "") : undefined,
   );
 
-  const exitCode = await runSnapshots(cwd, { update, all, filter, codeowners, json, html, quiet, reportImages });
+  const shardValue = args.includes("--shard") ? (flagValue(args, "--shard") ?? "") : undefined;
+  let shard: Shard | undefined;
+  if (shardValue !== undefined) {
+    try {
+      shard = parseShard(shardValue);
+    } catch (err) {
+      console.error((err as Error).message);
+      process.exit(1);
+    }
+  }
+
+  const exitCode = await runSnapshots(cwd, { update, all, filter, codeowners, json, html, quiet, reportImages, shard });
+  process.exit(exitCode);
+}
+
+async function snapshotMerge(args: string[]) {
+  const { runMerge } = await import("./snapshot/merge.ts");
+
+  const exitCode = await runMerge(cwd, {
+    // `--json <path>` and `--html <path>` take the argument after them.
+    inputs: positionals(args, new Set(["--json", "--html"])),
+    json: parseOptionalPathFlag(args, "--json"),
+    html: parseOptionalPathFlag(args, "--html"),
+  });
   process.exit(exitCode);
 }
 
@@ -106,11 +131,11 @@ async function list(args: string[]) {
 /** Flags that consume the following argument, so it is not a positional. */
 const VALUE_FLAGS = new Set(["--out", "-o", "--viewport", "--mode", "--filter", "--limit"]);
 
-function positionals(args: string[]): string[] {
+function positionals(args: string[], valueFlags: ReadonlySet<string> = VALUE_FLAGS): string[] {
   const out: string[] = [];
   for (let i = 0; i < args.length; i++) {
     const arg = args[i]!;
-    if (VALUE_FLAGS.has(arg)) {
+    if (valueFlags.has(arg)) {
       i++;
       continue;
     }
@@ -160,6 +185,8 @@ function printHelp() {
 Usage:
   storybun                       Start the dev server
   storybun snapshot [options]    Capture and compare the changed stories against their baselines
+  storybun snapshot merge <report.json>...
+                                 Combine the reports of a sharded run into one
   storybun list [options]        Print every story key
   storybun shot <story> [opts]   Write a PNG of one story, leaving baselines untouched
   storybun components [query]    Index of the components stories demonstrate, or search them
@@ -174,7 +201,14 @@ snapshot options:
       --report-images <all|review>
                      review: the reports expect only the images of changed, new
                      and removed captures to be published (default: all)
+      --shard <i>/<n>
+                     Capture only shard i of n of the selected captures, for a
+                     run split over n machines; combine with \`snapshot merge\`
   -q, --quiet        No per-capture progress lines; phases, failures and the summary only
+
+snapshot merge options:
+      --json <path>  Where to write the merged report.json (default: <outDir>/report.json)
+      --html <path>  Where to write the merged report.html (default: <outDir>/report.html)
 
 list options:
       --json         Emit JSON objects instead of bare keys

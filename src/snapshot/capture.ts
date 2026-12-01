@@ -2,6 +2,7 @@ import type { Browser, BrowserContext, Page } from "playwright";
 import type { StoryEntry, ResolvedSnapshotConfig, SnapshotMode } from "../types.ts";
 import type { CaptureHooks } from "./progress.ts";
 import { pngDimensions, type PngDimensions } from "./png.ts";
+import { partition, type Shard } from "./shard.ts";
 
 // tsconfig has no "dom" lib; declare the globals the in-page callbacks below
 // touch rather than casting through `any` at every use.
@@ -56,6 +57,11 @@ export interface CaptureOptions {
    * their baseline. Left-out captures come back in `CaptureOutcome.skipped`.
    */
   select?: (capture: PlannedCapture) => boolean;
+  /**
+   * Capture only this shard's share of the selected captures. The rest come
+   * back in `CaptureOutcome.elsewhere`.
+   */
+  shard?: Shard;
 }
 
 export interface CaptureOutcome {
@@ -63,6 +69,8 @@ export interface CaptureOutcome {
   failures: CaptureFailure[];
   /** Planned captures `CaptureOptions.select` turned down. */
   skipped: PlannedCapture[];
+  /** Output paths of selected captures that `CaptureOptions.shard` left to the other shards. */
+  elsewhere: string[];
 }
 
 // The bare `<key>.png` name is kept for the single-viewport, no-modes case so
@@ -829,29 +837,13 @@ export async function captureAll(
     }
   }
 
-  const concurrency = Math.min(config.concurrency, work.length || 1);
-  const fixedTime = resolveFixedTime(config.clock);
-
-  await hooks.onStart?.(work.length, skipped.length);
-
-  // One context per mode, shared by every page captured in that mode, with
-  // the clock frozen once on it (see `createContext`). Each capture still
-  // gets a fresh page: a page reused across navigations under a frozen clock
-  // screenshots blank from the second story on, with every wait reporting
-  // success, and a blank baseline is invisible in CI because it matches the
-  // next equally blank run. Opening a page is cheap next to rendering one.
-  const contexts = new Map<string | undefined, BrowserContext>();
-  for (const [modeName, mode] of modeEntries) {
-    contexts.set(modeName, await createContext(browser, config, fixedTime, mode));
-  }
-
   // Work items that share one page load. Normally that is one item each.
   // With `switchModesInPage`, the modes of a story that differ only in
   // colour scheme are captured on the same page, one after the other: the
   // page is loaded and rendered for the first and the emulated scheme is
   // switched for the rest. Locale and timezone belong to the browser
   // context, so modes that differ in those still get a page of their own.
-  const visits: WorkItem[][] = [];
+  let visits: WorkItem[][] = [];
   if (config.switchModesInPage) {
     const byPage = new Map<string, WorkItem[]>();
     for (const item of work) {
@@ -866,6 +858,34 @@ export async function captureAll(
     }
   } else {
     for (const item of work) visits.push([item]);
+  }
+
+  // A shard takes whole visits, so the modes sharing a page stay together.
+  const elsewhere: string[] = [];
+  if (options.shard) {
+    const { index, total } = options.shard;
+    const shards = partition(visits, total, (visit) => visit[0]!.outputPath, (visit) => visit.length);
+    visits = shards[index - 1]!;
+    for (const [i, shard] of shards.entries()) {
+      if (i !== index - 1) for (const visit of shard) for (const item of visit) elsewhere.push(item.outputPath);
+    }
+  }
+  const planned = visits.reduce((n, visit) => n + visit.length, 0);
+
+  const concurrency = Math.min(config.concurrency, planned || 1);
+  const fixedTime = resolveFixedTime(config.clock);
+
+  await hooks.onStart?.(planned, skipped.length, elsewhere.length, work.map((item) => item.outputPath));
+
+  // One context per mode, shared by every page captured in that mode, with
+  // the clock frozen once on it (see `createContext`). Each capture still
+  // gets a fresh page: a page reused across navigations under a frozen clock
+  // screenshots blank from the second story on, with every wait reporting
+  // success, and a blank baseline is invisible in CI because it matches the
+  // next equally blank run. Opening a page is cheap next to rendering one.
+  const contexts = new Map<string | undefined, BrowserContext>();
+  for (const [modeName, mode] of modeEntries) {
+    contexts.set(modeName, await createContext(browser, config, fixedTime, mode));
   }
 
   let cursor = 0;
@@ -957,7 +977,7 @@ export async function captureAll(
         } finally {
           hooks.onProgress?.({
             index: ++finished,
-            total: work.length,
+            total: planned,
             storyKey,
             mode: item.modeName,
             viewport: item.viewport,
@@ -988,5 +1008,5 @@ export async function captureAll(
     }
   }
 
-  return { captures: results, failures, skipped };
+  return { captures: results, failures, skipped, elsewhere };
 }

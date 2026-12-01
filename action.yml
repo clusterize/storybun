@@ -37,6 +37,23 @@ inputs:
     description: Fail the step when the run exits non-zero (changed stories or capture failures).
     default: "true"
 
+  # Sharding: one run split over several jobs, then merged in one more.
+  shard:
+    description: >-
+      `<index>/<total>` (e.g. `2/4`) in each of the jobs a run is split over: capture only that shard
+      of the selected stories, publish its images and upload its report.json as an artifact for the
+      job that sets `merge`. That job comments, publishes the report and fails on changes.
+    default: ""
+  merge:
+    description: >-
+      `true` in the one job that runs after every `shard` job: download their reports, merge them
+      with `storybun snapshot merge`, then publish the report, comment and set the outputs as an
+      unsharded run does. Needs neither a browser nor the baselines.
+    default: "false"
+  shard-artifact:
+    description: Name prefix of the artifacts carrying the shards' reports; change it when one workflow splits more than one snapshot run.
+    default: storybun-shard
+
   # Publishing: any S3-compatible bucket; for Cloudflare R2 set `s3-endpoint`.
   s3-bucket:
     description: Bucket to upload the snapshot directory to. Unset skips publishing.
@@ -116,10 +133,19 @@ runs:
   using: composite
   steps:
     - name: Install Chromium
-      if: inputs.install-browser == 'true'
+      if: inputs.install-browser == 'true' && inputs.merge != 'true'
       shell: bash
       working-directory: ${{ inputs.working-directory }}
       run: bunx playwright install --with-deps chromium
+
+    # The glob also matches a split whose name starts with this one's; the
+    # merge step reads only `<shard-artifact>-<i>-of-<n>`.
+    - name: Download the shards' reports
+      if: inputs.merge == 'true'
+      uses: actions/download-artifact@v4
+      with:
+        pattern: ${{ inputs.shard-artifact }}-*
+        path: ${{ runner.temp }}/storybun-shards
 
     - name: Capture and compare
       id: snapshot
@@ -132,14 +158,46 @@ runs:
         STORYBUN_ALL: ${{ inputs.all }}
         STORYBUN_QUIET: ${{ inputs.quiet }}
         STORYBUN_REPORT_IMAGES: ${{ inputs.publish-images }}
+        STORYBUN_SHARD: ${{ inputs.shard }}
+        STORYBUN_MERGE: ${{ inputs.merge }}
+        SHARD_ARTIFACT: ${{ inputs.shard-artifact }}
+        SHARD_REPORTS: ${{ runner.temp }}/storybun-shards
         SNAPSHOT_DIR: ${{ inputs.snapshot-dir }}
       run: |
+        if [ "$STORYBUN_MERGE" = "true" ] && [ -n "$STORYBUN_SHARD" ]; then
+          echo "::error::Set either 'shard' or 'merge', not both."
+          exit 1
+        fi
+        if [ "$STORYBUN_MERGE" = "true" ]; then
+          # The merged report must come from this run's shards, never from a
+          # report left in the snapshot directory.
+          mapfile -t reports < <(bun "$GITHUB_ACTION_PATH/action/shard-reports.ts")
+          if [ "${#reports[@]}" -eq 0 ]; then
+            echo "::error::No shard reports found. Did the jobs with 'shard' set run with shard-artifact '$SHARD_ARTIFACT'?"
+            exit 1
+          fi
+          rm -f "$SNAPSHOT_DIR/report.json" "$SNAPSHOT_DIR/report.html"
+          set +e
+          $STORYBUN_COMMAND snapshot merge "${reports[@]}"
+          code=$?
+          set -e
+          echo "exit-code=$code" >> "$GITHUB_OUTPUT"
+          if [ ! -f "$SNAPSHOT_DIR/report.json" ]; then
+            echo "::error::The shard reports could not be merged into $SNAPSHOT_DIR/report.json; see the error above. (exit code $code)"
+            exit 1
+          fi
+          echo "json-path=$SNAPSHOT_DIR/report.json" >> "$GITHUB_OUTPUT"
+          echo "html-path=$SNAPSHOT_DIR/report.html" >> "$GITHUB_OUTPUT"
+          exit 0
+        fi
+
         # The report records which images it expects published; the publish
         # step reads that back from report.json, so the two cannot disagree.
         flags=(--json --html --report-images "$STORYBUN_REPORT_IMAGES")
         [ "$STORYBUN_UPDATE" = "true" ] && flags+=(--update)
         [ "$STORYBUN_ALL" = "true" ] && flags+=(--all)
         [ "$STORYBUN_QUIET" = "true" ] && flags+=(--quiet)
+        [ -n "$STORYBUN_SHARD" ] && flags+=(--shard "$STORYBUN_SHARD")
         # shellcheck disable=SC2086
         set +e
         $STORYBUN_COMMAND snapshot "${flags[@]}" $STORYBUN_ARGS
@@ -152,6 +210,10 @@ runs:
         fi
         echo "json-path=$SNAPSHOT_DIR/report.json" >> "$GITHUB_OUTPUT"
         echo "html-path=$SNAPSHOT_DIR/report.html" >> "$GITHUB_OUTPUT"
+        if [ -n "$STORYBUN_SHARD" ]; then
+          echo "shard-report=$PWD/$SNAPSHOT_DIR/report.json" >> "$GITHUB_OUTPUT"
+          echo "shard-artifact=$SHARD_ARTIFACT-${STORYBUN_SHARD/\//-of-}" >> "$GITHUB_OUTPUT"
+        fi
 
     - name: Read the report
       id: summary
@@ -161,9 +223,22 @@ runs:
         REPORT_PATH: ${{ steps.snapshot.outputs.json-path }}
       run: bun "$GITHUB_ACTION_PATH/action/outputs.ts"
 
+    - name: Hand the shard's report to the merge job
+      if: inputs.shard != ''
+      uses: actions/upload-artifact@v4
+      with:
+        name: ${{ steps.snapshot.outputs.shard-artifact }}
+        path: ${{ steps.snapshot.outputs.shard-report }}
+        retention-days: 1
+        overwrite: true
+        if-no-files-found: error
+
+    # A shard always publishes its images: whether the merged report is
+    # published depends on every shard, and under `publish-images: review` a
+    # shard with nothing to look at has no images to upload anyway.
     - name: Publish the report
       id: publish
-      if: inputs.s3-bucket != '' && (inputs.publish == 'always' || steps.summary.outputs.needs-review == 'true')
+      if: inputs.s3-bucket != '' && (inputs.shard != '' || inputs.publish == 'always' || steps.summary.outputs.needs-review == 'true')
       shell: bash
       working-directory: ${{ inputs.working-directory }}
       env:
@@ -173,6 +248,8 @@ runs:
         S3_ENDPOINT: ${{ inputs.s3-endpoint }}
         S3_PREFIX: ${{ inputs.s3-prefix }}
         PUBLIC_BASE_URL: ${{ inputs.public-base-url }}
+        STORYBUN_SHARD: ${{ inputs.shard }}
+        STORYBUN_MERGE: ${{ inputs.merge }}
         INPUT_AWS_ACCESS_KEY_ID: ${{ inputs.aws-access-key-id }}
         INPUT_AWS_SECRET_ACCESS_KEY: ${{ inputs.aws-secret-access-key }}
         PR_NUMBER: ${{ github.event.pull_request.number }}
@@ -195,28 +272,33 @@ runs:
         # that leaves out every passed capture, by far most of the directory.
         # They are linked into a staging directory so one sync uploads them
         # with the CLI's own parallelism instead of one process per file.
-        stage="$(mktemp -d "${RUNNER_TEMP:-/tmp}/storybun-images.XXXXXX")"
-        STAGE_DIR="$stage" bun "$GITHUB_ACTION_PATH/action/stage-images.ts"
-
         # Images are immutable per commit; the two report files must never be served stale.
-        aws s3 sync "$stage/" "s3://$S3_BUCKET/$prefix/" \
-          --content-type "image/png" --cache-control "public, max-age=31536000, immutable" \
-          --no-progress --only-show-errors "${endpoint[@]}"
-        aws s3 cp "$SNAPSHOT_DIR/report.html" "s3://$S3_BUCKET/$prefix/report.html" \
-          --content-type "text/html; charset=utf-8" --content-disposition inline --cache-control "no-cache" \
-          --only-show-errors "${endpoint[@]}"
-        aws s3 cp "$SNAPSHOT_DIR/report.json" "s3://$S3_BUCKET/$prefix/report.json" \
-          --content-type "application/json" --cache-control "no-cache" \
-          --only-show-errors "${endpoint[@]}"
-        rm -rf "$stage"
+        # Every shard uploads its own images under the same prefix; the merge
+        # job has none and uploads only the report.
+        if [ "$STORYBUN_MERGE" != "true" ]; then
+          stage="$(mktemp -d "${RUNNER_TEMP:-/tmp}/storybun-images.XXXXXX")"
+          STAGE_DIR="$stage" bun "$GITHUB_ACTION_PATH/action/stage-images.ts"
+          aws s3 sync "$stage/" "s3://$S3_BUCKET/$prefix/" \
+            --content-type "image/png" --cache-control "public, max-age=31536000, immutable" \
+            --no-progress --only-show-errors "${endpoint[@]}"
+          rm -rf "$stage"
+        fi
+        if [ -z "$STORYBUN_SHARD" ]; then
+          aws s3 cp "$SNAPSHOT_DIR/report.html" "s3://$S3_BUCKET/$prefix/report.html" \
+            --content-type "text/html; charset=utf-8" --content-disposition inline --cache-control "no-cache" \
+            --only-show-errors "${endpoint[@]}"
+          aws s3 cp "$SNAPSHOT_DIR/report.json" "s3://$S3_BUCKET/$prefix/report.json" \
+            --content-type "application/json" --cache-control "no-cache" \
+            --only-show-errors "${endpoint[@]}"
+        fi
 
         echo "prefix=$prefix" >> "$GITHUB_OUTPUT"
-        if [ -n "$PUBLIC_BASE_URL" ]; then
+        if [ -z "$STORYBUN_SHARD" ] && [ -n "$PUBLIC_BASE_URL" ]; then
           echo "report-url=${PUBLIC_BASE_URL%/}/$prefix/report.html" >> "$GITHUB_OUTPUT"
         fi
 
     - name: Comment on the pull request
-      if: inputs.comment == 'true' && github.event_name == 'pull_request'
+      if: inputs.comment == 'true' && github.event_name == 'pull_request' && inputs.shard == ''
       shell: bash
       working-directory: ${{ inputs.working-directory }}
       env:
@@ -228,7 +310,7 @@ runs:
       run: bun "$GITHUB_ACTION_PATH/action/comment.ts"
 
     - name: Fail on changes
-      if: inputs.fail-on-changes == 'true' && steps.snapshot.outputs.exit-code != '0'
+      if: inputs.fail-on-changes == 'true' && steps.snapshot.outputs.exit-code != '0' && inputs.shard == ''
       shell: bash
       env:
         CODE: ${{ steps.snapshot.outputs.exit-code }}

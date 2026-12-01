@@ -1,4 +1,7 @@
 import { describe, test, expect } from "bun:test";
+import { mkdtemp, rm } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "path";
 import { parseShard, partition, planHash } from "./shard.ts";
 
 describe("parseShard", () => {
@@ -87,8 +90,24 @@ describe("partition", () => {
 });
 
 describe("planHash", () => {
-  test("depends on the selected captures, not on their order", () => {
-    expect(planHash(["b.png", "a.png"])).toBe(planHash(["a.png", "b.png"]));
-    expect(planHash(["a.png"])).not.toBe(planHash(["a.png", "b.png"]));
+  test("depends on the selected captures and their baselines' bytes, not on their order", async () => {
+    const dir = await mkdtemp(join(tmpdir(), "storybun-plan-"));
+    try {
+      const a = join(dir, "A.png");
+      const b = join(dir, "B.png");
+      await Bun.write(a, "one");
+      await Bun.write(b, "two");
+      const plan = await planHash([a, b]);
+      expect(await planHash([b, a])).toBe(plan);
+      expect(await planHash([a])).not.toBe(plan);
+      // Same captures, another baseline image.
+      await Bun.write(b, "three");
+      expect(await planHash([a, b])).not.toBe(plan);
+      // Same captures, a baseline missing.
+      await rm(b);
+      expect(await planHash([a, b])).not.toBe(plan);
+    } finally {
+      await rm(dir, { recursive: true, force: true });
+    }
   });
 });

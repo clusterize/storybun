@@ -875,7 +875,7 @@ export async function captureAll(
   const concurrency = Math.min(config.concurrency, planned || 1);
   const fixedTime = resolveFixedTime(config.clock);
 
-  await hooks.onStart?.(planned, skipped.length, elsewhere.length);
+  await hooks.onStart?.(planned, skipped.length, elsewhere.length, work.map((item) => item.outputPath));
 
   // One context per mode, shared by every page captured in that mode, with
   // the clock frozen once on it (see `createContext`). Each capture still

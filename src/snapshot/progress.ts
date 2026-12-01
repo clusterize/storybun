@@ -18,9 +18,10 @@ export interface CaptureHooks {
   /**
    * Called once with the number of captures the run will attempt and the
    * number it leaves out because `CaptureOptions.select` turned them down,
-   * and, in a sharded run, the number left to the other shards.
+   * and, in a sharded run, the number left to the other shards. `selected`
+   * holds the output paths of every selected capture, in all shards.
    */
-  onStart?: (total: number, skipped: number, elsewhere: number) => unknown;
+  onStart?: (total: number, skipped: number, elsewhere: number, selected: readonly string[]) => unknown;
   /**
    * Called inside the worker with each finished capture, pixels included,
    * before the next story on that worker starts. This is where the capture

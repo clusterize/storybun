@@ -110,7 +110,7 @@ export interface ReportShard {
   /** 1-based. */
   index: number;
   total: number;
-  /** Hash of the captures the run selected; equal in every shard of one run. */
+  /** Hash of the captures the run selected and their baselines; equal in every shard of one run. */
   plan: string;
 }
 

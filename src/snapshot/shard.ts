@@ -1,3 +1,5 @@
+import { basename } from "path";
+
 // Splitting one snapshot run over several machines. Every shard scans,
 // fingerprints and selects exactly as an unsharded run does, then captures
 // only its own share of the selected captures; `snapshot merge` puts the
@@ -47,12 +49,21 @@ export function partition<T>(groups: T[], total: number, key: (group: T) => stri
 }
 
 /**
- * A short hash of the captures a run selected, the same in every shard of
- * one run. Shards that disagree on it worked from different baselines or
- * manifests, so their shares would overlap or leave gaps; merge refuses them.
+ * A short hash of what a run starts from: the captures it selected and the
+ * bytes of the baseline each is compared with (or that it has none). Every
+ * shard of one run computes it before it writes anything, so all of them
+ * arrive at the same value. Shards that disagree selected different captures
+ * (their shares would overlap or leave gaps) or compared against different
+ * baselines; merge refuses them.
  */
-export function planHash(selected: Iterable<string>): string {
+export async function planHash(baselines: Iterable<string>): Promise<string> {
+  const entries: string[] = [];
+  for (const path of baselines) {
+    const file = Bun.file(path);
+    const content = (await file.exists()) ? Bun.hash(await file.arrayBuffer()).toString(16) : "-";
+    entries.push(`${basename(path)} ${content}\n`);
+  }
   const hasher = new Bun.CryptoHasher("sha256");
-  for (const name of [...selected].sort()) hasher.update(name + "\n");
+  for (const entry of entries.sort()) hasher.update(entry);
   return hasher.digest("hex").slice(0, 16);
 }

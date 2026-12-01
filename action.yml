@@ -138,6 +138,8 @@ runs:
       working-directory: ${{ inputs.working-directory }}
       run: bunx playwright install --with-deps chromium
 
+    # The glob also matches a split whose name starts with this one's; the
+    # merge step reads only `<shard-artifact>-<i>-of-<n>`.
     - name: Download the shards' reports
       if: inputs.merge == 'true'
       uses: actions/download-artifact@v4
@@ -169,7 +171,7 @@ runs:
         if [ "$STORYBUN_MERGE" = "true" ]; then
           # The merged report must come from this run's shards, never from a
           # report left in the snapshot directory.
-          mapfile -t reports < <(find "$SHARD_REPORTS" -name report.json -type f 2>/dev/null | sort)
+          mapfile -t reports < <(bun "$GITHUB_ACTION_PATH/action/shard-reports.ts")
           if [ "${#reports[@]}" -eq 0 ]; then
             echo "::error::No shard reports found. Did the jobs with 'shard' set run with shard-artifact '$SHARD_ARTIFACT'?"
             exit 1

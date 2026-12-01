@@ -765,9 +765,11 @@ no browser. A shard job uploads its images whenever a bucket is set, since only
 the merge job knows whether the report gets published; under the default
 `publish-images: review` a shard with nothing to look at has no images to
 upload. If a newer baseline cache is saved while the shard jobs start, they
-can restore different baselines; when that changes which captures they select,
-the merge fails, and re-running all jobs fixes it. `shard-artifact` names the report artifacts, for a workflow
-that splits more than one snapshot run.
+can restore different baselines; when they differ in a capture that is
+compared, the merge fails, and re-running all jobs fixes it. `shard-artifact`
+names the report artifacts (`<shard-artifact>-<i>-of-<n>`), for a workflow that
+splits more than one snapshot run; the merge job reads only the artifacts of
+exactly that shape.
 
 ### Splitting a run over several machines
 
@@ -796,9 +798,13 @@ and `report.html` of the whole run (into `outDir` unless `--json <path>` or
 `--html <path>` say otherwise), equal to what the unsharded run would have
 written apart from `generatedAt`, and exits with that run's exit code. It needs
 neither a browser nor the images. It refuses an incomplete or mixed set:
-a shard missing or there twice, reports of another split, and shards that
-selected different captures, which happens when they did not start from the
-same baselines.
+a shard missing or there twice, reports of another split, and shards that did
+not start from the same baselines. Before it captures anything, each shard
+hashes the captures it selected and the bytes of the baseline each of them is
+compared with into `shard.plan`, so shards that selected different captures,
+or compared the same captures against different images, do not merge. The
+baselines of captures left out as unchanged are not compared, and are not
+part of the hash.
 
 `--shard` does not combine with `--update`: each shard would hold only its
 share of the new baselines.

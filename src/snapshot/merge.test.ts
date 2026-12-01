@@ -69,7 +69,7 @@ describe("mergeReports", () => {
     expect(() => mergeReports([one, three])).toThrow("Missing the report of shard 2/3");
     expect(() => mergeReports([one, two, two, three])).toThrow("Shard 2/3 is there twice");
     expect(() => mergeReports([one, two, shardReport(3, 4, [])])).toThrow("split differently");
-    expect(() => mergeReports([one, two, shardReport(3, 3, [], 0, "other")])).toThrow("selected other captures");
+    expect(() => mergeReports([one, two, shardReport(3, 3, [], 0, "other")])).toThrow("started from other captures or baselines");
     expect(() => mergeReports([one, two, { ...three, commit: "fedcba" }])).toThrow("differs from shard 1/3 in `commit`");
     expect(() => mergeReports([one, two, shardReport(3, 3, [entry("A--Story", "pass")])])).toThrow(
       "A--Story is in more than one shard's report",
@@ -180,6 +180,25 @@ describe("a sharded run merges into the report of the unsharded run", () => {
     const { generatedAt: _a, ...mergedRest } = merged;
     const { generatedAt: _b, ...fullRest } = full;
     expect(mergedRest).toEqual(fullRest);
+  }, 120_000);
+
+  test("shards that compared against different baselines do not merge", async () => {
+    // Under --all every shard selects every capture whatever its baselines
+    // say, so only the baselines' bytes can tell the shards apart.
+    const shardFiles: string[] = [];
+    for (const index of [1, 2, 3]) {
+      await restoreBaselines();
+      if (index === 3) {
+        await cp(join(snapshots, "Label--Wide-light.png"), join(snapshots, "Label--Plain-light.png"));
+      }
+      const file = `reports/all-${index}.json`;
+      await cli("snapshot", "--quiet", "--all", "--shard", `${index}/3`, "--json", file);
+      shardFiles.push(file);
+    }
+    const plans = await Promise.all(shardFiles.map(async (f) => (await readReport(f)).shard!.plan));
+    expect(plans[0]).toBe(plans[1]!);
+    expect(plans[2]).not.toBe(plans[0]!);
+    expect(await cli("snapshot", "merge", ...shardFiles)).toBe(1);
   }, 120_000);
 
   test("--shard cannot be combined with --update", async () => {

@@ -114,6 +114,7 @@ export async function runSnapshots(
         }),
       );
       const planned = new Map<string, string>();
+      let plan = "";
       const due = new Set<string>();
 
       // Each capture is compared (or, on `--update`, written) by the worker
@@ -124,7 +125,10 @@ export async function runSnapshots(
         options.update ? "Captured and updated" : "Captured and compared",
         () =>
           captureAll(browser, stories, resolvedSnapshotConfig, serverUrl, options.filter, {
-            onStart: async (total, skipped, elsewhere) => {
+            onStart: async (total, skipped, elsewhere, selected) => {
+              // Before anything is written, while the baselines are still
+              // the ones every shard started from.
+              if (options.shard) plan = await planHash(selected);
               // Before the first baseline can be rewritten, the captures
               // that are due lose their recorded fingerprint. A run that is
               // killed halfway then leaves no entry vouching for an image
@@ -239,7 +243,7 @@ export async function runSnapshots(
           images: options.reportImages,
           shard: options.shard && {
             ...options.shard,
-            plan: planHash([...captures, ...failures].map((c) => basename(c.outputPath)).concat(elsewhere.map((p) => basename(p)))),
+            plan,
           },
         });
 

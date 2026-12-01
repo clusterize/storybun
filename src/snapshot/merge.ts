@@ -29,10 +29,12 @@ export function mergeReports(reports: SnapshotReport[], now = new Date()): Snaps
     if (seen.has(index)) throw new Error(`Shard ${index}/${total} is there twice.`);
     seen.add(index);
     // Shards that selected different captures (from different baselines, a
-    // different manifest or another commit) would overlap or leave gaps.
+    // different manifest or another commit) would overlap or leave gaps, and
+    // shards that compared against different baselines would describe no
+    // single run.
     if (report.shard.plan !== first.shard!.plan) {
       throw new Error(
-        `Shard ${index}/${total} selected other captures than shard ${first.shard!.index}/${total}. ` +
+        `Shard ${index}/${total} started from other captures or baselines than shard ${first.shard!.index}/${total}. ` +
           "Every shard must run on the same commit with the same baselines.",
       );
     }
